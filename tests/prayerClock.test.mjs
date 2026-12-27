@@ -21,3 +21,29 @@ test("rejects stale dates, missing zones and invalid times", () => {
   assert.throws(() => readSchedule({ ...data, meta: {} }, now));
   assert.throws(() => readSchedule({ ...data, timings: { ...data.timings, Asr: "25:00" } }, now));
 });
+
+function newYork(date, now, Fajr) {
+  const schedule = readSchedule({
+    meta: { timezone: "America/New_York" },
+    date: { gregorian: { date } },
+    timings: { ...data.timings, Fajr },
+  }, now);
+  return displaySchedule(schedule, now);
+}
+
+test("counts elapsed minutes across spring-forward and fall-back", () => {
+  const spring = new Date("2026-03-08T06:30:00Z");
+  const autumn = new Date("2026-11-01T04:30:00Z");
+  assert.equal(newYork("08-03-2026", spring, "05:30").timeToNext, "3h 0m");
+  assert.equal(newYork("01-11-2026", autumn, "05:30").timeToNext, "6h 0m");
+});
+
+test("keeps the timetable but hides a countdown with missing or ambiguous local times", () => {
+  const skipped = newYork("08-03-2026", new Date("2026-03-08T06:30:00Z"), "02:30");
+  const repeated = newYork("01-11-2026", new Date("2026-11-01T04:30:00Z"), "01:30");
+  for (const display of [skipped, repeated]) {
+    assert.equal(display.timeToNext, null);
+    assert.equal(display.prayerTimes.length, 5);
+    assert.equal(display.prayerTimes.some(p => p.isNext), false);
+  }
+});
