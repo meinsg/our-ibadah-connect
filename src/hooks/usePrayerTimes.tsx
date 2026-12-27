@@ -1,168 +1,62 @@
 import { useState, useEffect } from "react";
-import { supabase } from "@/integrations/supabase/client";
-
-interface PrayerTime {
-  name: string;
-  time: string;
-  isNext: boolean;
-}
+import { displaySchedule, readSchedule } from "./prayerClock";
 
 export const usePrayerTimes = (latitude?: number, longitude?: number) => {
-  const [prayerTimes, setPrayerTimes] = useState<PrayerTime[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [nextPrayer, setNextPrayer] = useState<string | null>(null);
-  const [timeToNext, setTimeToNext] = useState<string | null>(null);
-
-  const calculatePrayerTimes = async (lat: number, lng: number, date = new Date()) => {
-    try {
-      setLoading(true);
-
-      const dateStr = date.toISOString().split('T')[0];
-      let times: { fajr: string; dhuhr: string; asr: string; maghrib: string; isha: string } | null = null;
-
-      // Only check cache for authenticated users
-      const { data: { session } } = await supabase.auth.getSession();
-      const user = session?.user ?? null;
-
-      if (user) {
-        const { data: cachedTimes } = await supabase
-          .from('prayer_times')
-          .select('*')
-          .eq('user_id', user.id)
-          .eq('latitude', parseFloat(lat.toFixed(6)))
-          .eq('longitude', parseFloat(lng.toFixed(6)))
-          .eq('date', dateStr)
-          .eq('method', 'MWL')
-          .maybeSingle();
-
-        if (cachedTimes) {
-          times = {
-            fajr: cachedTimes.fajr,
-            dhuhr: cachedTimes.dhuhr,
-            asr: cachedTimes.asr,
-            maghrib: cachedTimes.maghrib,
-            isha: cachedTimes.isha
-          };
-        }
-      }
-
-      // Fetch from API if no cached times
-      if (!times) {
-        const response = await fetch(
-          `https://api.aladhan.com/v1/timings/${Math.floor(date.getTime() / 1000)}?latitude=${lat}&longitude=${lng}&method=3`
-        );
-
-        if (!response.ok) {
-          throw new Error('Failed to fetch prayer times');
-        }
-
-        const data = await response.json();
-        const apiTimes = data.data.timings;
-
-        times = {
-          fajr: apiTimes.Fajr,
-          dhuhr: apiTimes.Dhuhr,
-          asr: apiTimes.Asr,
-          maghrib: apiTimes.Maghrib,
-          isha: apiTimes.Isha
-        };
-
-        // Cache only for authenticated users
-        if (user) {
-          await supabase.from('prayer_times').insert({
-            user_id: user.id,
-            latitude: parseFloat(lat.toFixed(6)),
-            longitude: parseFloat(lng.toFixed(6)),
-            date: dateStr,
-            fajr: times.fajr,
-            dhuhr: times.dhuhr,
-            asr: times.asr,
-            maghrib: times.maghrib,
-            isha: times.isha,
-            method: 'MWL'
-          });
-        }
-      }
-
-      // Format times and determine next prayer
-      const now = new Date();
-      const currentTime = now.getHours() * 60 + now.getMinutes();
-
-      const prayers = [
-        { name: 'Fajr', time: times.fajr },
-        { name: 'Dhuhr', time: times.dhuhr },
-        { name: 'Asr', time: times.asr },
-        { name: 'Maghrib', time: times.maghrib },
-        { name: 'Isha', time: times.isha }
-      ];
-
-      let nextPrayerName: string | null = null;
-      let minDiff = Infinity;
-
-      const formattedPrayers = prayers.map(prayer => {
-        const [hours, minutes] = prayer.time.split(':').map(Number);
-        const prayerMinutes = hours * 60 + minutes;
-
-        let diff = prayerMinutes - currentTime;
-        if (diff < 0) diff += 24 * 60;
-
-        if (diff < minDiff) {
-          minDiff = diff;
-          nextPrayerName = prayer.name;
-        }
-
-        return {
-          name: prayer.name,
-          time: prayer.time,
-          isNext: false
-        };
-      });
-
-      const updatedPrayers = formattedPrayers.map(prayer => ({
-        ...prayer,
-        isNext: prayer.name === nextPrayerName
-      }));
-
-      setPrayerTimes(updatedPrayers);
-      setNextPrayer(nextPrayerName);
-
-      const hours = Math.floor(minDiff / 60);
-      const mins = minDiff % 60;
-      setTimeToNext(hours > 0 ? `${hours}h ${mins}m` : `${mins}m`);
-
-    } catch (error) {
-      console.error('Error calculating prayer times:', error);
-      setPrayerTimes([
-        { name: "Fajr", time: "05:30", isNext: false },
-        { name: "Dhuhr", time: "12:45", isNext: true },
-        { name: "Asr", time: "16:20", isNext: false },
-        { name: "Maghrib", time: "18:45", isNext: false },
-        { name: "Isha", time: "20:15", isNext: false },
-      ]);
-      setNextPrayer("Dhuhr");
-      setTimeToNext("2h 30m");
-    }
-
-    setLoading(false);
-  };
+  const [revision, refresh] = useState(0);
+  const refetch = () => refresh(value => value + 1);
+  const key = [latitude, longitude, revision].join("/");
+  const [result, setResult] = useState<{
+    key: string;
+    display: ReturnType<typeof displaySchedule>;
+  }>();
+  const available = Number.isFinite(latitude) && Number.isFinite(longitude);
 
   useEffect(() => {
-    if (latitude && longitude) {
-      calculatePrayerTimes(latitude, longitude);
+    if (!available) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let active = true;
+    let interval: ReturnType<typeof setInterval> | undefined;
 
-      const interval = setInterval(() => {
-        calculatePrayerTimes(latitude, longitude);
-      }, 60000);
-
-      return () => clearInterval(interval);
+    async function load() {
+      try {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const url = `https://api.aladhan.com/v1/timings/${timestamp}?latitude=${latitude}&longitude=${longitude}&method=3`;
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error("Prayer service unavailable");
+        // The old date-only cache lacks the location time zone needed for validation.
+        const schedule = readSchedule((await response.json()).data, new Date());
+        if (!active) return;
+        const update = () => {
+          const display = displaySchedule(schedule, new Date());
+          if (display) setResult({ key, display });
+          else refresh(value => value + 1);
+        };
+        update();
+        interval = setInterval(update, 15000);
+      } catch {
+        if (active) setResult({ key, display: null });
+      } finally {
+        clearTimeout(timeout);
+      }
     }
-  }, [latitude, longitude]);
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(timeout);
+      clearInterval(interval);
+    };
+  }, [available, key, latitude, longitude]);
 
+  const display = result?.key === key ? result.display : null;
   return {
-    prayerTimes,
-    loading,
-    nextPrayer,
-    timeToNext,
-    refetch: () => latitude && longitude && calculatePrayerTimes(latitude, longitude)
+    prayerTimes: display?.prayerTimes ?? [],
+    nextPrayer: display?.nextPrayer,
+    timeToNext: display?.timeToNext,
+    timeZone: display?.timeZone,
+    loading: available && result?.key !== key,
+    failed: available && result?.key === key && !display,
+    refetch,
   };
 };

@@ -10,7 +10,7 @@ const PrayerTimes = () => {
   const { t } = useLanguage();
   const [currentTime, setCurrentTime] = useState(new Date());
   const { location, loading: locationLoading, refetch: refetchLocation } = useSharedLocation();
-  const { prayerTimes, loading: prayerLoading, nextPrayer, timeToNext, refetch: refetchPrayer } = usePrayerTimes(
+  const { prayerTimes, timeZone, failed, loading: prayerLoading, nextPrayer, timeToNext, refetch: refetchPrayer } = usePrayerTimes(
     location?.latitude,
     location?.longitude
   );
@@ -31,6 +31,7 @@ const PrayerTimes = () => {
   const formatTime = (date: Date) => {
     return date.toLocaleTimeString("en-US", {
       hour12: true,
+      timeZone,
       hour: "2-digit",
       minute: "2-digit",
     });
@@ -55,6 +56,7 @@ const PrayerTimes = () => {
             variant="ghost"
             size="sm"
             onClick={handleRefresh}
+            aria-label="Refresh prayer times"
             disabled={locationLoading || prayerLoading}
             className="h-6 w-6 sm:h-8 sm:w-8 p-0 touch-manipulation"
           >
@@ -69,6 +71,7 @@ const PrayerTimes = () => {
       </div>
 
       <div className="space-y-2 sm:space-y-3">
+        {failed && <p role="status">Prayer times unavailable. Please refresh to retry.</p>}
         {prayerTimes.map((prayer) => (
           <div
             key={prayer.name}
